@@ -84,3 +84,15 @@ export function pickTrip(json: any, arriveBy: { day: string; time: string }, lin
   }
   return best;
 }
+
+// Schlüssel für den Fahrplan-Zwischenspeicher: gleiche Ankunftszeit, Haltestellen und Linien = gleiche Abfrage.
+export function cacheKey(arriveBy: { day: string; time: string }, s: CommuteSettings) {
+  return [`${arriveBy.day}T${arriveBy.time}`, s.from_stop_id, s.to_stop_id, parseLines(s.preferred_lines).join(',')].join('|');
+}
+
+// Gespeicherte Abfragen gelten 6 Stunden, für Schichten in den nächsten 36 Stunden nur 30 Minuten.
+export function cacheFresh(fetchedAt: string, day: string, now = Date.now()) {
+  const age = now - Date.parse(fetchedAt);
+  const soon = Date.parse(`${day}T00:00:00Z`) - now < 36 * 3_600_000;
+  return age >= 0 && age < (soon ? 30 : 360) * 60_000;
+}

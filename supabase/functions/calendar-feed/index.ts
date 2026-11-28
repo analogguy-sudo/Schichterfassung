@@ -1,4 +1,4 @@
-import { type CommuteSettings, type Departure, fixedLeave, latestArrival, parseLines, parseStops, pickTrip } from './commute.ts';
+import { type CommuteSettings, type Departure, cacheFresh, cacheKey, fixedLeave, latestArrival, parseLines, parseStops, pickTrip } from './commute.ts';
 
 const encoder = new TextEncoder();
 const projectUrl = Deno.env.get('SUPABASE_URL')!;
@@ -99,6 +99,37 @@ async function liveDeparture(day: string, shiftStart: string, settings: CommuteS
   return pickTrip(json, arriveBy, parseLines(settings.preferred_lines));
 }
 
+type CacheRow = { key: string; result: Departure | null; fetched_at: string };
+
+async function loadCache(userId: string) {
+  try {
+    const rows = await getRows<CacheRow>('commute_cache', new URLSearchParams({
+      select: 'key,result,fetched_at', user_id: `eq.${userId}`,
+    }));
+    return new Map(rows.map((row) => [row.key, row]));
+  } catch (error) {
+    console.error('Cache read failed:', error instanceof Error ? error.message : error);
+    return new Map<string, CacheRow>();
+  }
+}
+
+async function saveCache(userId: string, rows: CacheRow[]) {
+  try {
+    const headers = { ...restHeaders, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' };
+    if (rows.length) {
+      const response = await fetch(`${projectUrl}/rest/v1/commute_cache?on_conflict=user_id,key`, {
+        method: 'POST', headers, body: JSON.stringify(rows.map((row) => ({ ...row, user_id: userId }))),
+      });
+      if (!response.ok) throw new Error(`cache write ${response.status}`);
+    }
+    // Alte Einträge (vergangene Schichten, geänderte Haltestellen) nach drei Tagen entfernen.
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    await fetch(`${projectUrl}/rest/v1/commute_cache?user_id=eq.${userId}&fetched_at=lt.${old}`, { method: 'DELETE', headers });
+  } catch (error) {
+    console.error('Cache write failed:', error instanceof Error ? error.message : error);
+  }
+}
+
 // 'none': im Fahrplan keine Verbindung, die rechtzeitig ankommt; { error }: RMV-Abfrage fehlgeschlagen.
 type LiveResult = Departure | 'none' | { error: string };
 
@@ -174,17 +205,30 @@ async function commuteEvents(userId: string, entries: any[], now: string) {
     if (settings.from_stop_id && settings.to_stop_id) {
       const limit = new Date(Date.now() + LIVE_DAYS * 86_400_000).toISOString().slice(0, 10);
       const upcoming = shifts.filter((entry) => entry.start_date >= today && entry.start_date <= limit);
+      // Gespeicherte Ergebnisse nutzen, damit nicht jeder Kalenderabruf den RMV neu fragt.
+      const cache = await loadCache(userId);
+      const keys = new Map(upcoming.map((entry) => [entry.id, cacheKey(latestArrival(entry.start_date, entry.start_time, settings), settings)]));
+      const todo = upcoming.filter((entry) => {
+        const hit = cache.get(keys.get(entry.id)!);
+        if (!hit || !cacheFresh(hit.fetched_at, entry.start_date)) return true;
+        live.set(entry.id, hit.result ?? 'none');
+        return false;
+      });
+      const fresh: CacheRow[] = [];
       // In kleinen Gruppen abfragen, damit der RMV nicht überlastet wird.
-      for (let i = 0; i < upcoming.length; i += 4) {
-        await Promise.all(upcoming.slice(i, i + 4).map(async (entry) => {
+      for (let i = 0; i < todo.length; i += 4) {
+        await Promise.all(todo.slice(i, i + 4).map(async (entry) => {
           try {
-            live.set(entry.id, await liveDeparture(entry.start_date, entry.start_time, settings) ?? 'none');
+            const departure = await liveDeparture(entry.start_date, entry.start_time, settings);
+            live.set(entry.id, departure ?? 'none');
+            fresh.push({ key: keys.get(entry.id)!, result: departure, fetched_at: new Date().toISOString() });
           } catch (error) {
             live.set(entry.id, { error: error instanceof Error ? error.message : String(error) });
             console.error('Trip lookup failed:', error instanceof Error ? error.message : error);
           }
         }));
       }
+      await saveCache(userId, fresh);
     }
   }
   const events = new Map<string, string>();
