@@ -146,6 +146,33 @@ function annualHours(year){
  const value=user?.user_metadata?.annual_targets?.[year];
  return typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=10000?value:DEFAULT_ANNUAL_HOURS;
 }
+// Urlaubstage: Montag bis Freitag ohne gesetzliche Feiertage, wie bei der Stundengutschrift. Bis heute = genommen, danach = geplant.
+function vacationDays(year){
+ const from=`${year}-01-01`,to=`${year}-12-31`,today=dateISO(new Date()),settings=holidaySettings(),api=window.SchichtHolidays;
+ const holidays=new Set(api&&settings.state&&api.supported(year)?api.dates(year,settings.state,settings).map(h=>h.date):[]),days=new Set();
+ for(const e of entries){if(e.kind!=='vacation'||e.start_date>to||e.end_date<from)continue;const d=new Date(`${e.start_date<from?from:e.start_date}T12:00:00`),end=e.end_date>to?to:e.end_date;while(dateISO(d)<=end){const iso=dateISO(d),wd=d.getDay();if(wd>0&&wd<6&&!holidays.has(iso))days.add(iso);d.setDate(d.getDate()+1);}}
+ let taken=0;for(const day of days)if(day<=today)taken++;
+ return {taken,planned:days.size-taken};
+}
+function vacationAllowance(year){const v=user?.user_metadata?.vacation_days?.[year];return typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=366?v:null;}
+const fmtDays=n=>`${String(n).replace('.',',')} ${n===1?'Tag':'Tage'}`;
+function renderVacation(year){
+ const {taken,planned}=vacationDays(year),allowance=vacationAllowance(year);
+ $('#vacationYear').textContent=`Urlaub ${year}`;$('#vacationFormYear').textContent=year;
+ if(allowance===null){$('#vacationRest').textContent=fmtDays(taken+planned);$('#vacationNote').textContent=`Genommen ${taken} · geplant ${planned}. Trage unten deinen Jahresanspruch ein, dann siehst du den Rest.`;}
+ else{const rest=allowance-taken-planned;$('#vacationRest').textContent=rest<0?`${fmtDays(-rest)} zu viel`:`${fmtDays(rest)} übrig`;$('#vacationNote').textContent=`Anspruch ${String(allowance).replace('.',',')} · genommen ${taken} · geplant ${planned}`;}
+ $('#vacationRest').classList.toggle('negative',allowance!==null&&allowance-taken-planned<0);
+ const input=$('#vacationAllowance');if(document.activeElement!==input){input.value=allowance??'';input.dataset.year=String(year);}
+}
+async function saveVacation(event){
+ event.preventDefault();if(!supa||!user||!authReady||needsPasswordSetup){toast('Bitte zuerst anmelden.');return;}
+ const input=$('#vacationAllowance'),button=$('#saveVacation'),year=Number(input.dataset.year),raw=input.value.trim(),days=Number(raw.replace(',','.'));
+ if(!raw||!Number.isFinite(days)||days<0||days>366||!Number.isInteger(year)){toast('Bitte einen Urlaubsanspruch zwischen 0 und 366 Tagen eingeben.');return;}
+ button.disabled=true;
+ try{const owner=user.id,{data:current,error:readError}=await supa.auth.getUser();if(readError)throw readError;if(user?.id!==owner||current.user?.id!==owner)throw Error('Bitte melde dich erneut an.');
+  const {data,error}=await supa.auth.updateUser({data:{vacation_days:{...(current.user.user_metadata?.vacation_days||{}),[year]:Math.round(days*2)/2}}});if(error)throw error;user=data.user;input.blur();renderAnnual();toast(`Urlaubsanspruch für ${year} gespeichert.`);
+ }catch(error){toast('Urlaubsanspruch nicht gespeichert: '+error.message)}finally{button.disabled=false;}
+}
 function renderAnnual(){
  $('#holidaySetupNotice').hidden=!!holidaySettings().state;
  const year=cursor.getFullYear(),from=`${year}-01-01`,to=`${year}-12-31`,cutoff=dateISO(new Date()),target=Math.round(annualHours(year)*60),credited=totalCredit(from,to),opening=annualOpening(year),balance=opening+credited-target;
@@ -163,7 +190,7 @@ function renderAnnual(){
  $('#annualTargetYear').textContent=year;
  const input=$('#annualTarget');if(document.activeElement!==input){input.value=annualHours(year);input.dataset.year=String(year);}
  if(document.activeElement!==$('#openingBalance'))$('#openingBalance').value=hoursMinutes(opening);
- $('#annualStorageHint').textContent='Die Prognose enthält nur eingetragene Dienste und die dazugehörigen Feiertagsgutschriften. Fehlende Tage und offene Krankgutschriften können den Saldo noch ändern.';renderHolidaySettings(year);
+ $('#annualStorageHint').textContent='Die Prognose enthält nur eingetragene Dienste und die dazugehörigen Feiertagsgutschriften. Fehlende Tage und offene Krankgutschriften können den Saldo noch ändern.';renderHolidaySettings(year);renderVacation(year);
  $('#sickMissingHint').textContent=entries.some(e=>e.kind==='sick'&&e.sick_daily_minutes==null&&e.start_date<=to&&e.end_date>=from)?'Achtung: Bei Kranktagen fehlt noch die Zeit der ursprünglichen Schicht. Diese Tage zählen vorerst mit 0 Stunden.':'';
 }
 async function saveOpening(event){
@@ -311,7 +338,7 @@ form.elements.date.value=dateISO(today);form.elements.endDate.value=dateISO(toda
 $('#kind').onchange=()=>{const old=entries.find(e=>e.id===editingId);if($('#kind').value==='sick'&&old&&['shift','office'].includes(old.kind)){form.elements.sickCredit.value=hoursMinutes(mins({...old,actual_start:null,actual_end:null}));form.elements.endDate.value=old.start_date;}updateFields();};form.elements.date.onchange=()=>{if(!$('#endDateWrap').hidden&&!form.elements.endDate.value)form.elements.endDate.value=form.elements.date.value;renderHolidayDayHint();};$('#prevMonth').onclick=()=>{cursor.setMonth(cursor.getMonth()-1);selectedDate=null;render()};$('#nextMonth').onclick=()=>{cursor.setMonth(cursor.getMonth()+1);selectedDate=null;render()};$('#clearDay').onclick=()=>{selectedDate=null;render()};
 form.onsubmit=async ev=>{ev.preventDefault();const wasEditing=!!editingId,d=new FormData(form),kind=d.get('kind'),timed=['shift','office'].includes(kind),dateRange=['rest','vacation','sick'].includes(kind),endDate=dateRange?(d.get('endDate')||d.get('date')):d.get('date');if(endDate<d.get('date')){toast('Das Enddatum muss nach dem Beginn liegen.');return}const sickCredit=kind==='sick'?parseHoursMinutes(d.get('sickCredit')):null;if(kind==='sick'&&(sickCredit===null||sickCredit<0||sickCredit>1440)){toast('Bitte ursprüngliche Schichtdauer als Stunden:Minuten eingeben, z. B. 8:07.');return;}const e={sick_daily_minutes:sickCredit,id:editingId||crypto.randomUUID(),kind,title:kind==='office'?d.get('officeTitle').trim():'',shift_number:d.get('number').trim(),start_date:d.get('date'),end_date:endDate,start_time:timed?d.get('start'):null,end_time:timed?d.get('end'):null,break_minutes:timed?Number(d.get('breakMinutes')):0,actual_start:kind==='shift'?(d.get('actualStart')||null):null,actual_end:kind==='shift'?(d.get('actualEnd')||null):null};const monthOf=date=>{const m=new Date(`${date}T12:00:00`);return [dateISO(new Date(m.getFullYear(),m.getMonth(),1)),dateISO(new Date(m.getFullYear(),m.getMonth()+1,0)),monthFmt.format(m)];},[mFrom,mTo,mName]=monthOf(e.start_date),monthBefore=totalCredit(mFrom,mTo);
  try{await saveEntry(e);cursor=new Date(`${e.start_date}T12:00:00`);cursor.setDate(1);resetEntryForm(e.start_date);selectedDate=e.start_date;dayPanelMode='details';render();const monthAfter=totalCredit(mFrom,mTo),diff=monthAfter-monthBefore;toast(`${wasEditing?'Änderungen gespeichert.':'Eintrag gespeichert.'} ${mName}: ${fmtM(monthAfter)} (${diff?signedMinutes(diff):'unverändert'})`)}catch(err){toast('Speichern fehlgeschlagen: '+err.message)}};
-$('#annualTargetForm').onsubmit=saveAnnualTarget;
+$('#annualTargetForm').onsubmit=saveAnnualTarget;$('#vacationForm').onsubmit=saveVacation;
 $('#openHolidaySetup').onclick=()=>{try{requireAccount();$('#annualDialog').showModal();$('#holidayState').focus();}catch(error){toast(error.message);}};
 $('#holidaySettingsForm').onsubmit=saveHolidaySettings;$('#holidayState').onchange=updateHolidayOptions;
 $('#openingForm').onsubmit=saveOpening;$('#undoDelete').onclick=undoDelete;$('#annualPrev').onclick=()=>{cursor=new Date(cursor.getFullYear()-1,cursor.getMonth(),1);selectedDate=null;render();};$('#annualNextYear').onclick=()=>{cursor=new Date(cursor.getFullYear()+1,cursor.getMonth(),1);selectedDate=null;render();};
