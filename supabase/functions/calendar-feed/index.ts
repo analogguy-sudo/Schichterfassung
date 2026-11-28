@@ -1,4 +1,4 @@
-import { type CommuteSettings, type Departure, cacheFresh, cacheKey, fixedLeave, latestArrival, parseLines, parseStops, pickTrip } from './commute.ts';
+import { type CommuteSettings, type Departure, cacheFresh, cacheKey, findTrip, fixedLeave, latestArrival, parseLines, parseStops } from './commute.ts';
 
 const encoder = new TextEncoder();
 const projectUrl = Deno.env.get('SUPABASE_URL')!;
@@ -86,7 +86,7 @@ async function resolveStops(userId: string, settings: CommuteSettings) {
 
 async function liveDeparture(day: string, shiftStart: string, settings: CommuteSettings): Promise<Departure | null> {
   const arriveBy = latestArrival(day, shiftStart, settings);
-  const json = await rmv('trip', {
+  const query = {
     originId: settings.from_stop_id!,
     destId: settings.to_stop_id!,
     date: arriveBy.day,
@@ -95,8 +95,8 @@ async function liveDeparture(day: string, shiftStart: string, settings: CommuteS
     // Fünf frühere und eine spätere Verbindung (Höchstwert 6), damit nach dem Linienfilter genug übrig bleiben.
     numB: '5',
     numF: '1',
-  });
-  return pickTrip(json, arriveBy, parseLines(settings.preferred_lines));
+  };
+  return findTrip((context) => rmv('trip', context ? { ...query, context } : query), arriveBy, parseLines(settings.preferred_lines));
 }
 
 type CacheRow = { key: string; result: Departure | null; fetched_at: string };

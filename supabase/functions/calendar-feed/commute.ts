@@ -96,3 +96,21 @@ export function cacheFresh(fetchedAt: string, day: string, now = Date.now()) {
   const soon = Date.parse(`${day}T00:00:00Z`) - now < 36 * 3_600_000;
   return age >= 0 && age < (soon ? 30 : 360) * 60_000;
 }
+
+// Mit festen Linien reichen sechs Verbindungen oft nicht: Wenn andere Linien (S-Bahn, Bus) sie belegen,
+// fehlt die 16. Dann über den RMV-Blätterschlüssel (scrB) frühere Verbindungen nachladen.
+export async function findTrip(
+  page: (context?: string) => Promise<any>,
+  arriveBy: { day: string; time: string },
+  lines: string[] = [],
+  maxPages = 3,
+): Promise<Departure | null> {
+  let context: string | undefined;
+  for (let i = 0; i < maxPages; i++) {
+    const json = await page(context);
+    const trip = pickTrip(json, arriveBy, lines);
+    if (trip || !lines.length || !json?.scrB) return trip;
+    context = String(json.scrB);
+  }
+  return null;
+}
